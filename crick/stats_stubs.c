@@ -29,7 +29,7 @@ CRICK_INLINE stats_t *stats_new() {
     T->count = 0;
     T->sum = 0;
     T->min = DBL_MAX;
-    T->max = -DBL_MIN;
+    T->max = -DBL_MAX;
     T->m2 = 0;
     T->m3 = 0;
     T->m4 = 0;
@@ -50,11 +50,15 @@ CRICK_INLINE void stats_do_update(stats_t *T, npy_int64 n2, npy_float64 sum2,
                                    npy_float64 m2_2) {
     npy_float64 u2 = sum2/n2;
     npy_float64 delta = T->count ? u2 - (T->sum / T->count) : u2;
-    npy_int64 n1 = T->count;
-    npy_int64 n = n1 + n2;
-    npy_int64 n1n2 = n1 * n2;
-    npy_int64 n1_2 = n1 * n1;
-    npy_int64 n2_2 = n2 * n2;
+    /* Compute the count products in floating point: the intermediate
+       products (e.g. n1*n2*(n1^2 - n1*n2 + n2^2)) overflow int64 for
+       counts in the millions. */
+    npy_float64 n1 = (npy_float64)T->count;
+    npy_float64 n2f = (npy_float64)n2;
+    npy_float64 n = n1 + n2f;
+    npy_float64 n1n2 = n1 * n2f;
+    npy_float64 n1_2 = n1 * n1;
+    npy_float64 n2_2 = n2f * n2f;
     npy_float64 delta_div_n = delta / n;
     npy_float64 delta_div_n_2 = (delta_div_n * delta_div_n);
     npy_float64 delta_div_n_3 = delta_div_n_2 * delta_div_n;
@@ -65,10 +69,10 @@ CRICK_INLINE void stats_do_update(stats_t *T, npy_int64 n2, npy_float64 sum2,
     T->m4 += (m4_2 +
               n1n2 * (n1_2 - n1n2 + n2_2) * delta * delta_div_n_3 +
               6 * (n1_2 * m2_2 + n2_2 * T->m2) * delta_div_n_2 +
-              4 * (n1 * m3_2 - n2 * T->m3) * delta_div_n);
+              4 * (n1 * m3_2 - n2f * T->m3) * delta_div_n);
     T->m3 += (m3_2 +
-              n1n2 * (n1 - n2) * delta * delta_div_n_2 +
-              3 * (n1 * m2_2 - n2 * T->m2) * delta_div_n);
+              n1n2 * (n1 - n2f) * delta * delta_div_n_2 +
+              3 * (n1 * m2_2 - n2f * T->m2) * delta_div_n);
     T->m2 += m2_2 + n1n2 * delta * delta_div_n;
     T->count += n2;
     T->sum += sum2;
@@ -91,7 +95,12 @@ CRICK_INLINE void stats_merge(stats_t *T1, stats_t *T2) {
 
 CRICK_INLINE void stats_add(stats_t *T, npy_float64 x, npy_int64 count) {
     if (npy_isnan(x)) return;
-    stats_do_update(T, count, x, x, x, 0, 0, 0);
+    if (T->count == 0) {
+        T->first_value = x;
+    } else if (T->homogeneous && T->first_value != x) {
+        T->homogeneous = false;
+    }
+    stats_do_update(T, count, x * count, x, x, 0, 0, 0);
 }
 
 
@@ -198,11 +207,6 @@ CRICK_INLINE npy_intp stats_update_ndarray(stats_t *T, PyArrayObject *x,
 
         while (count--) {
             npy_float64 value = *(npy_float64 *)data_x;
-            if (T->count == 0) {
-                T->first_value = value;
-            } else if (T->homogeneous && T->first_value != value) {
-                T->homogeneous = false;
-            }
             stats_add(T, value, *(npy_int64 *)data_w);
 
             data_x += stride_x;

@@ -113,17 +113,102 @@ def test_weights():
     s = SummaryStats()
     s.add(10, 2)
     assert s.count() == 2
-    assert s.sum() == 10
+    assert s.sum() == 20
 
     x = np.array([1, 2, 3, 4, 5])
     s.update(x, 2)
     assert s.count() == 12
-    assert s.sum() == x.sum() + 10
+    assert s.sum() == 2 * x.sum() + 20
 
     s = SummaryStats()
     x = np.array([1, 2, 3, 4, 5])
     s.update(x, x)
     assert s.count() == x.sum()
+    assert s.sum() == (x * x).sum()
+
+
+def test_add_update_merge_consistent():
+    # Adding one-by-one, bulk update, and merging must all describe the
+    # same set of observations
+    x = normal[~np.isnan(normal)]
+
+    one_by_one = SummaryStats()
+    for v in x:
+        one_by_one.add(v)
+
+    bulk = SummaryStats()
+    bulk.update(x)
+
+    half = int(len(x) / 2)
+    merged = SummaryStats()
+    merged.update(x[:half])
+    other = SummaryStats()
+    other.update(x[half:])
+    merged.merge(other)
+
+    for s in [bulk, merged]:
+        np.testing.assert_allclose(s.count(), one_by_one.count(), rtol=1e-12)
+        np.testing.assert_allclose(s.sum(), one_by_one.sum(), rtol=1e-12)
+        np.testing.assert_allclose(s.min(), one_by_one.min(), rtol=1e-12)
+        np.testing.assert_allclose(s.max(), one_by_one.max(), rtol=1e-12)
+        np.testing.assert_allclose(s.mean(), one_by_one.mean(), rtol=1e-12)
+        np.testing.assert_allclose(s.var(), one_by_one.var(), rtol=1e-12)
+        np.testing.assert_allclose(s.std(), one_by_one.std(), rtol=1e-12)
+        np.testing.assert_allclose(s.skew(), one_by_one.skew(), rtol=1e-12)
+        np.testing.assert_allclose(s.kurt(), one_by_one.kurt(), rtol=1e-12)
+
+
+def test_weights_match_repeated_observations():
+    # Frequencies express the same data as repeated observations
+    x = np.array([1.5, -2.5, 3.5, 10.0])
+    counts = np.array([3, 1, 7, 1000000])
+
+    with_counts = SummaryStats()
+    with_counts.update(x, counts)
+
+    repeated = SummaryStats()
+    repeated.update(np.repeat(x, counts))
+
+    assert with_counts.count() == repeated.count()
+    np.testing.assert_allclose(with_counts.sum(), repeated.sum(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.min(), repeated.min(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.max(), repeated.max(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.mean(), repeated.mean(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.var(), repeated.var(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.skew(), repeated.skew(), rtol=1e-12)
+    np.testing.assert_allclose(with_counts.kurt(), repeated.kurt(), rtol=1e-12)
+
+    # Pickling preserves the meaning: updating after a roundtrip is the
+    # same as updating before
+    s1 = pickle.loads(pickle.dumps(with_counts, protocol=2))
+    s1.update([4.5])
+    s2 = pickle.loads(pickle.dumps(with_counts, protocol=2))
+    s2.update([4.5])
+    extra = SummaryStats()
+    extra.update([4.5])
+    s3 = pickle.loads(pickle.dumps(with_counts, protocol=2))
+    s3.merge(extra)
+    for s in [s2, s3]:
+        np.testing.assert_allclose(s.count(), s1.count(), rtol=1e-12)
+        np.testing.assert_allclose(s.sum(), s1.sum(), rtol=1e-12)
+        np.testing.assert_allclose(s.mean(), s1.mean(), rtol=1e-12)
+        np.testing.assert_allclose(s.var(), s1.var(), rtol=1e-12)
+        np.testing.assert_allclose(s.skew(), s1.skew(), rtol=1e-12)
+        np.testing.assert_allclose(s.kurt(), s1.kurt(), rtol=1e-12)
+
+
+def test_extreme_values():
+    x = np.array([-1e300, -2e300, 1e300])
+    s = SummaryStats()
+    s.update(x)
+    assert s.min() == x.min()
+    assert s.max() == x.max()
+
+    s = SummaryStats()
+    for v in x:
+        s.add(v)
+    assert s.min() == x.min()
+    assert s.max() == x.max()
 
 
 def test_add_update_errors():
